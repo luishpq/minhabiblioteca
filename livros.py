@@ -1,5 +1,5 @@
 """Leitura dos livros: nomes, capas e conteúdo de EPUB, MOBI, CBZ e CBR. Só biblioteca padrão."""
-import html, mimetypes, os, posixpath, re, struct, subprocess, zipfile
+import html, io, mimetypes, os, posixpath, re, struct, subprocess, zipfile
 import xml.etree.ElementTree as ET
 from urllib.parse import quote, unquote
 
@@ -48,7 +48,15 @@ def _attr(tag, nome):
 
 class Epub:
     def __init__(self, caminho):
-        self.z = zipfile.ZipFile(longo(caminho))
+        try:
+            self.z = zipfile.ZipFile(longo(caminho))
+        except zipfile.BadZipFile:
+            # alguns downloads ganham a marca UTF-8 no início e perdem os 3 últimos bytes, que são zeros
+            with open(longo(caminho), 'rb') as f:
+                b = f.read()
+            if not b.startswith(b'\xef\xbb\xbfPK'):
+                raise LivroIlegivel('Este EPUB está danificado.')
+            self.z = zipfile.ZipFile(io.BytesIO(b[3:] + bytes(3)))
         nomes = set(self.z.namelist())
         if 'META-INF/rights.xml' in nomes:
             raise LivroIlegivel('Este EPUB é protegido e só abre no aplicativo da loja.')
@@ -140,10 +148,58 @@ def palmdoc(b):
     return bytes(o)
 
 
+class Huff:
+    """Descompacta registros HUFF/CDIC: um código de Huffman que aponta para um dicionário de trechos."""
+    def __init__(self, huff, cdics):
+        o1, o2 = struct.unpack('>II', huff[8:16])
+        self.curtos = []
+        for v in struct.unpack('>256I', huff[o1:o1 + 1024]):
+            n = v & 31
+            self.curtos.append((n, v & 128, (((v >> 8) + 1) << (32 - n)) - 1))
+        d = struct.unpack('>64I', huff[o2:o2 + 256])
+        self.menor = [0] + [m << (31 - i) for i, m in enumerate(d[::2])]
+        self.maior = [0] + [((m + 1) << (31 - i)) - 1 for i, m in enumerate(d[1::2])]
+        self.trechos = []
+        for c in cdics:
+            total, bits = struct.unpack('>II', c[8:16])
+            for o, in struct.iter_unpack('>H', c[16:16 + 2 * min(1 << bits, total - len(self.trechos))]):
+                n = struct.unpack('>H', c[16 + o:18 + o])[0]
+                self.trechos.append((c[18 + o:18 + o + (n & 0x7FFF)], n & 0x8000))
+
+    def abrir(self, b, nivel=0):
+        if nivel > 32:
+            raise LivroIlegivel('O conteúdo deste arquivo está danificado.')
+        o = []; resta = len(b) * 8; b += b'\0' * 8; pos, n = 0, 32
+        x = struct.unpack('>Q', b[:8])[0]
+        while True:
+            if n <= 0:
+                pos += 4; n += 32
+                x = struct.unpack('>Q', b[pos:pos + 8])[0]
+            cod = (x >> n) & 0xFFFFFFFF
+            tam, fim, maior = self.curtos[cod >> 24]
+            if not fim:
+                while cod < self.menor[tam]:
+                    tam += 1
+                maior = self.maior[tam]
+            n -= tam; resta -= tam
+            if resta < 0 or not tam:
+                return b''.join(o)
+            i = (maior - cod) >> (32 - tam)
+            trecho, pronto = self.trechos[i]
+            if not pronto:
+                trecho = self.abrir(trecho, nivel + 1)
+                self.trechos[i] = (trecho, 1)
+            o.append(trecho)
+
+
 class Mobi:
     def __init__(self, caminho):
         with open(longo(caminho), 'rb') as f:
             b = self.b = f.read()
+        if b[1:7] == b'DRMION':
+            raise LivroIlegivel('Este livro tem a proteção da Amazon e só abre no aplicativo do Kindle.')
+        if b[61:69] == b'BOOKMOBI':      # alguns downloads trazem um byte sobrando no início
+            b = self.b = b[1:]
         if len(b) < 80 or b[60:68] not in (b'BOOKMOBI', b'TEXtREAd'):
             raise LivroIlegivel('Este arquivo não é um MOBI válido.')
         n = struct.unpack('>H', b[76:78])[0]
@@ -182,9 +238,14 @@ class Mobi:
         """(página HTML, sumário) do livro inteiro."""
         if self.cripto:
             raise LivroIlegivel('Este livro é protegido e só abre no aplicativo do Kindle.')
-        if self.comp not in (1, 2) or (self.mobi and self.u32(36) >= 8):
+        kf8 = self.mobi and self.u32(36) >= 8
+        if self.comp not in (1, 2, 17480):
             raise LivroIlegivel('Este tipo de MOBI usa uma compactação que o leitor não conhece.')
         extra = struct.unpack('>H', self.r0[0xF2:0xF4])[0] if self.tam >= 0xE4 and len(self.r0) >= 0xF4 else 0
+        descompactar = {1: bytes, 2: palmdoc}.get(self.comp)
+        if not descompactar:
+            h, n = self.u32(112), self.u32(116)
+            descompactar = Huff(self.reg(h), [self.reg(h + k) for k in range(1, n)]).abrir
         partes = []
         for i in range(1, min(self.nreg, len(self.pos) - 2) + 1):
             d = self.reg(i)
@@ -195,8 +256,12 @@ class Mobi:
                 d = d[:-tam] if tam else d
             if extra & 1 and d:
                 d = d[:-((d[-1] & 3) + 1)]
-            partes.append(palmdoc(d) if self.comp == 2 else d)
+            partes.append(descompactar(d))
         raw = b''.join(partes)
+        if kf8:
+            f = self.reg(self.u32(192)) if self.u32(192) < len(self.pos) - 1 else b''
+            if f[:4] == b'FDST':       # depois do texto vêm folhas de estilo e desenhos
+                raw = raw[:struct.unpack('>I', f[16:20])[0]]
         alvos = sorted({int(x) for x in re.findall(rb'filepos=["\']?0*(\d+)', raw)}, reverse=True)
         for a in alvos:
             if a <= len(raw):
@@ -204,6 +269,13 @@ class Mobi:
         t = raw.decode(self.cod, 'replace').replace('\0', '')
         t = re.sub(r'filepos=["\']?0*(\d+)["\']?', r'href="#fp\1"', t)
         t = re.sub(r'<img\b[^>]*?recindex=["\']?0*(\d+)[^>]*>', r'<img src="img/\1" alt="">', t, flags=re.I)
+        if kf8:
+            # cada parte é um esqueleto de página vazio seguido do seu conteúdo: sem o esqueleto, o texto fica em ordem
+            t = re.sub(r'<\?xml[^>]*>|<!DOCTYPE[^>]*>|<title\b.*?</title>|<(?:link|meta)\b[^>]*>|<style\b.*?</style>', '', t, flags=re.S | re.I)
+            t = re.sub(r'<(?=body\b)', '<hr class="quebra"><', t)
+            t = re.sub(r'kindle:embed:(\w+)(?:\?[^"\']*)?', lambda m: f'img/{int(m[1], 32)}', t)
+            t = re.sub(r'\shref="kindle:[^"]*"', '', t)
+            t = re.sub(r'<(?!br|hr|img|image|path|rect|use|wbr)(\w+)((?:\s[^<>]*?)?)\s*/>', r'<\1\2></\1>', t)
         t = re.sub(r'<mbp:pagebreak[^>]*>', '<hr class="quebra">', t, flags=re.I)
         t = re.sub(r'</?(?:mbp:\w+|html|body|head|guide|reference)\b[^>]*>', '', t, flags=re.I)
         sumario, vistos = [], set()
@@ -211,6 +283,14 @@ class Mobi:
             texto = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', '', texto))).strip()
             if len(texto) > 3 and alvo not in vistos and not texto.strip('[]').isdigit():
                 vistos.add(alvo); sumario.append({'t': texto[:120], 'href': 'livro.html#' + alvo})
+        if not sumario:
+            def titulo(m):
+                texto = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', m[0]))).strip()
+                if not texto:
+                    return m[0]
+                sumario.append({'t': texto[:120], 'href': f'livro.html#h{len(sumario)}'})
+                return f'<a id="h{len(sumario) - 1}"></a>' + m[0]
+            t = re.sub(r'<h([1-3])\b[^>]*>.*?</h\1>', titulo, t, flags=re.S | re.I)
         return '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' + t + '</body></html>', sumario
 
 

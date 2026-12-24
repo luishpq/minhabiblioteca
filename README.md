@@ -20,7 +20,7 @@ O programa abre em uma janela própria do Edge ou do Chrome e se encerra sozinho
 - Arquivos chamados `SOBRENOME, Nome - Título.epub` mostram autor e título separados. Outros nomes aparecem como título.
 - Pastas que começam com `_` ou `.` são ignoradas.
 - Livros que estão só na nuvem (OneDrive) aparecem na lista sem ser baixados. A capa é criada quando você abre o livro.
-- Livros protegidos (DRM), como os comprados na loja do Kindle, só abrem no aplicativo da loja. Alguns MOBI e AZW3 mais novos também não são lidos.
+- Livros protegidos (DRM), como os comprados na loja do Kindle, só abrem no aplicativo da loja.
 - O PDF abre no leitor do próprio navegador, que não informa em que página você parou.
 - Pastas escolhidas, favoritos, progresso e capas ficam em `.minhabiblioteca`, na sua pasta de usuário, fora deste repositório.
 

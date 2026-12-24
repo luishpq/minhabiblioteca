@@ -8,6 +8,13 @@ assert livros.separar_nome('ORWELL, George - A Revolução.epub') == ('George Or
 assert livros.separar_nome('Apostila de Teste.pdf') == ('', 'Apostila de Teste')
 assert livros.separar_nome('59 - Quadrinho.cbz') == ('', '59 - Quadrinho')
 assert livros.palmdoc(b'abc\x80\x1b') == b'abcabcabc'[:3] + b'abcabc'
+# HUFF/CDIC mínimo: códigos de 8 bits, trecho = 255 - byte; o trecho 1 é ele próprio comprimido (aponta para o 0)
+_tab = struct.pack('>256I', *[8 | 128 | 255 << 8] * 256) + struct.pack('>64I', *[0] * 64)
+_frases = [struct.pack('>H', 0x8002) + b'oi', struct.pack('>H', 2) + b'\xff\xff'] + [struct.pack('>H', 0x8001) + b'.'] * 254
+_pos = [512 + sum(map(len, _frases[:i])) for i in range(256)]
+_huff = livros.Huff(b'HUFF' + bytes(4) + struct.pack('>II', 16, 16 + 1024) + _tab,
+                    [b'CDIC' + bytes(4) + struct.pack('>II', 256, 8) + struct.pack('>256H', *_pos) + b''.join(_frases)])
+assert _huff.abrir(b'\xff\xfe\xfd\xff\xff') == b'oioioi.oioi'
 
 raiz, dados, porta = tempfile.mkdtemp(), tempfile.mkdtemp(), '8799'
 os.makedirs(os.path.join(raiz, 'Ficção', 'Clássicos')); os.makedirs(os.path.join(raiz, '_Oculta'))
@@ -17,6 +24,8 @@ with zipfile.ZipFile(epub, 'w') as z:
     z.writestr('o/c.opf', '<package><manifest><item id="a" href="um%20cap.html" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>')
     z.writestr('o/um cap.html', '<html><body><p>Olá<br></p><script>1</script></body></html>')
 open(os.path.join(raiz, 'Ficção', 'Clássicos', 'AUTORA, Ana - Um Livro.epub'), 'wb').write(epub.getvalue())
+open(os.path.join(raiz, 'Deslocado.epub'), 'wb').write(b'\xef\xbb\xbf' + epub.getvalue()[:-3])
+assert len(livros.Epub(os.path.join(raiz, 'Deslocado.epub')).capitulos()) == 1
 open(os.path.join(raiz, 'Ficção', 'Quebrado.mobi'), 'wb').write(b'nada')
 open(os.path.join(raiz, '_Oculta', 'Segredo.pdf'), 'wb').write(b'%PDF')
 json.dump({'pastas': [raiz]}, open(os.path.join(dados, 'config.json'), 'w'))
@@ -42,7 +51,7 @@ try:
             pass
         time.sleep(.2)
     tit = {t['t']: t for t in d['titulos']}
-    assert set(tit) == {'Um Livro', 'Quebrado'}, tit
+    assert set(tit) == {'Um Livro', 'Quebrado', 'Deslocado'}, tit
     um = tit['Um Livro']; i = um['f'][0]['i']
     assert (um['a'], um['c'], um['s']) == ('Ana Autora', 'Ficção', 'Clássicos')
     info = json.loads(pede(f'/livro/{i}/info')[1]); assert info['capitulos'] == ['o/um%20cap.html']
