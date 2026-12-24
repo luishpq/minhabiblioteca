@@ -7,12 +7,15 @@ from urllib.request import urlopen
 
 import livros
 
+VERSAO = '1.1.0'
+REPOSITORIO = 'luishpq/minhabiblioteca'
 AQUI = os.path.dirname(os.path.abspath(__file__))
 DADOS = os.environ.get('BIBLIOTECA_DADOS') or os.path.join(os.path.expanduser('~'), '.minhabiblioteca')
 CAPAS = os.path.join(DADOS, 'capas')
 PORTA = int(os.environ.get('BIBLIOTECA_PORTA', 8765))
 OCULTO = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 SO_NA_NUVEM = 0x400000      # atributo do Windows: ler este arquivo faria o OneDrive baixá-lo
+INSTALADO = os.path.exists(os.path.join(AQUI, 'Desinstalar.exe'))
 ESPERA_FECHAR = 180         # segundos sem nenhuma janela aberta até o programa encerrar
 
 
@@ -239,11 +242,54 @@ class Biblioteca:
 
 
 def escolher_pasta():
-    """Janela nativa do sistema, em outro processo porque o Tk não gosta de threads."""
-    cod = ("import tkinter as t, tkinter.filedialog as d, sys; r=t.Tk(); r.withdraw(); r.attributes('-topmost',True);"
-           "sys.stdout.reconfigure(encoding='utf-8'); print(d.askdirectory(parent=r,title='Escolha a pasta dos seus livros',mustexist=True))")
-    exe = re.sub(r'pythonw(\.exe)?$', r'python\1', sys.executable, flags=re.I)
-    return subprocess.run([exe, '-c', cod], capture_output=True, creationflags=OCULTO).stdout.decode('utf-8', 'replace').strip()
+    """Janela nativa do Windows para escolher uma pasta."""
+    cod = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms;"
+           "$d=New-Object Windows.Forms.FolderBrowserDialog; $d.Description='Escolha a pasta dos seus livros'; $d.ShowNewFolderButton=$false;"
+           "$j=New-Object Windows.Forms.Form -Property @{TopMost=$true;ShowInTaskbar=$false};"
+           "if($d.ShowDialog($j) -eq 'OK'){$d.SelectedPath}")
+    r = subprocess.run(['powershell', '-NoProfile', '-STA', '-Command', cod], capture_output=True, creationflags=OCULTO)
+    return r.stdout.decode('utf-8-sig', 'replace').strip()
+
+
+class Atualizacao:
+    """Procura uma versão nova nas publicações do GitHub. Só vale para o programa instalado."""
+    nova = None         # {'versao', 'url', 'sha256'}
+    curl = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'curl.exe')
+
+    @staticmethod
+    def numeros(v):
+        m = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', v)
+        return tuple(map(int, m.groups())) if m else (0,)
+
+    @classmethod
+    def baixar(cls, url, destino='-', limite=30):
+        return subprocess.run([cls.curl, '-fsSL', '--proto', '=https', '--max-time', str(limite), '-o', destino, url],
+                              capture_output=True, creationflags=OCULTO, check=True).stdout
+
+    @classmethod
+    def procurar(cls):
+        try:
+            d = json.loads(cls.baixar(f'https://api.github.com/repos/{REPOSITORIO}/releases/latest'))
+            a = next(a for a in d['assets'] if a['name'].endswith('.exe'))
+            if cls.numeros(d['tag_name']) > cls.numeros(VERSAO) and a['digest'].startswith('sha256:') \
+                    and a['browser_download_url'].startswith(f'https://github.com/{REPOSITORIO}/releases/download/'):
+                cls.nova = {'versao': d['tag_name'].lstrip('v'), 'url': a['browser_download_url'], 'sha256': a['digest'][7:]}
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration):
+            pass        # sem internet ou sem publicação: tenta na próxima vez que abrir
+
+    @classmethod
+    def instalar(cls):
+        if not cls.nova:
+            raise ValueError('Você já está na versão mais nova.')
+        p = os.path.join(DADOS, 'atualizacao.exe')
+        try:
+            cls.baixar(cls.nova['url'], p, 600)
+        except (OSError, subprocess.SubprocessError):
+            raise ValueError('Não consegui baixar a atualização. Confira a internet e tente de novo.')
+        with open(p, 'rb') as f:
+            if hashlib.sha256(f.read()).hexdigest() != cls.nova['sha256']:
+                raise ValueError('A atualização chegou incompleta. Tente de novo.')
+        subprocess.Popen([p, '/atualizar', '/pasta=' + AQUI], cwd=DADOS)      # ele encerra este programa, troca os arquivos e o reabre
 
 
 # O conteúdo dos livros não é confiável: nada de scripts nem de acesso à internet.
@@ -326,7 +372,8 @@ class Pedido(BaseHTTPRequestHandler):
             self.enviar(f.read(), tipo + '; charset=utf-8', extra=(('Content-Security-Policy', CSP_APP), ('Cache-Control', 'no-cache')))
 
     def dados(self, nome):
-        s = {'versao': BIB.versao, 'lendo': BIB.lendo, 'capasNovas': BIB.capas_novas, 'capasFaltam': BIB.capas_faltam}
+        s = {'versao': BIB.versao, 'lendo': BIB.lendo, 'capasNovas': BIB.capas_novas, 'capasFaltam': BIB.capas_faltam,
+             'programa': VERSAO, 'nova': Atualizacao.nova and Atualizacao.nova['versao']}
         if nome == 'status':
             return s
         if nome != 'livros':
@@ -374,6 +421,8 @@ class Pedido(BaseHTTPRequestHandler):
             BIB.mudar_pastas([p for p in BIB.pastas if p != d['caminho']])
         elif acao == 'atualizar':
             BIB.lendo = True; BIB.pedido.set()
+        elif acao == 'instalar':
+            Atualizacao.instalar()
         elif acao == 'estado':
             BIB.marcar(d['k'], d)
         elif acao in ('mostrar', 'abrir'):
@@ -404,7 +453,8 @@ def abrir_janela(url):
 def main():
     global BIB
     url = f'http://127.0.0.1:{PORTA}/'
-    janela = '--sem-janela' not in sys.argv
+    fica = '--sem-janela' in sys.argv           # não abre janela e não se encerra sozinho
+    janela = not fica and '--continuar' not in sys.argv     # --continuar: a janela de antes da atualização ainda está aberta
     try:
         with urlopen(url + 'api/status', timeout=2) as r:       # já está aberto: só mostra outra janela
             json.load(r)['versao']
@@ -415,11 +465,13 @@ def main():
     servidor = ThreadingHTTPServer(('127.0.0.1', PORTA), Pedido)
     BIB = Biblioteca()
     threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    if INSTALADO:
+        threading.Thread(target=Atualizacao.procurar, daemon=True).start()
     if janela:
         abrir_janela(url)
     try:
         parado = 0
-        while not janela or parado < ESPERA_FECHAR:
+        while fica or parado < ESPERA_FECHAR:
             sinal = ULTIMO_SINAL
             time.sleep(2)       # conta o tempo acordado: o PC suspenso não encerra o programa
             parado = parado + 2 if sinal == ULTIMO_SINAL else 0

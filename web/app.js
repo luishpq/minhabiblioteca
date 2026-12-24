@@ -263,14 +263,15 @@ function desenhar() {
 function barras() {
   const atual = n => rota[0] === n && !$('#q').value.trim() ? 'page' : null, escuro = document.documentElement.dataset.tema === 'escuro';
   const ir = r => () => { $('#q').value = ''; location.hash === r ? desenhar() : location.hash = r; };
-  if (!aberto?.botao.closest('#trilho')) $('#trilho').replaceChildren(
+  if (!aberto?.botao.closest('#trilho')) $('#trilho').replaceChildren(...[
     bi('inicio', 'Início', ir('#/'), {'aria-current': atual('')}),
     bi('grupos', 'Categorias', function () { menuCategorias(this); }, {'aria-haspopup': 'menu', 'aria-current': atual('c')}),
     bi('livro', 'Todos os livros', ir('#/todos'), {'aria-current': atual('todos')}),
     bi('fav', 'Favoritos', ir('#/fav'), {'aria-current': atual('fav')}),
     h('span', {class: 'espaco'}),
+    D.nova && bi('baixar', `Atualizar para a versão ${D.nova}`, function () { painelNova(this); }, {class: 'bi ligado', 'aria-haspopup': 'menu'}),
     bi('pasta', D.lendo ? 'Lendo suas pastas' : 'Pastas dos livros', function () { painelPastas(this); }, {class: 'bi' + (D.lendo ? ' girando' : ''), 'aria-haspopup': 'dialog'}),
-    bi(escuro ? 'sol' : 'lua', escuro ? 'Tema claro' : 'Tema escuro', () => { tema(escuro ? 'claro' : 'escuro'); barras(); }));
+    bi(escuro ? 'sol' : 'lua', escuro ? 'Tema claro' : 'Tema escuro', () => { tema(escuro ? 'claro' : 'escuro'); barras(); })].filter(Boolean));
   if (!aberto?.botao.closest('#filtros')) $('#filtros').replaceChildren(
     bi('ordenar', 'Ordenar por ' + ORDENS[V.ordem][1].toLowerCase(), function () {
       menu(this, Object.entries(ORDENS).map(([k, [i, n]]) => op(i, n, () => { V.ordem = k; lembrar('ordem', k); desenhar(); }, {marcado: V.ordem === k})));
@@ -308,6 +309,16 @@ function painelPastas(b) {
     D.pastas.length > 0 && h('hr'),
     D.pastas.length > 0 && op('atualizar', 'Procurar livros novos', () => tentar(async () => { await api('/api/atualizar', {}); D.lendo = true; barras(); vigiar(); }),
       {lado: D.capasFaltam ? `faltam ${D.capasFaltam} capas` : null})], 'painel');
+}
+
+/* ---------- atualização do programa ---------- */
+let atualizando = 0;
+function painelNova(b) {
+  menu(b, [op('baixar', 'Atualizar agora', () => tentar(async () => {
+    if (atualizando) return;
+    avisar('Baixando a atualização. O programa volta sozinho.');
+    await api('/api/instalar', {}); atualizando = Date.now(); vigiar();
+  }), {lado: 'versão ' + D.nova})]);
 }
 
 /* ---------- leitor ---------- */
@@ -509,10 +520,13 @@ async function vigiar() {
   let espera = 30000;
   try {
     const s = await api('/api/status'), antes = D.lendo;
+    if (atualizando && s.programa !== D.programa) return location.reload();
+    if (atualizando && Date.now() - atualizando > 120000) { atualizando = 0; avisar('A atualização não terminou. Tente de novo mais tarde.'); }
+    const nova = D.nova !== s.nova; D.nova = s.nova;
     caiu = false; D.lendo = s.lendo; D.capasFaltam = s.capasFaltam;
-    if (s.versao !== D.versao) await carregar(); else if (s.capasNovas !== D.capasNovas) await trazerCapas(); else if (antes !== s.lendo) barras();
-    if (s.lendo || s.capasFaltam) espera = 2500;
-  } catch (e) { if (!caiu) avisar(e.message); caiu = true; }
+    if (s.versao !== D.versao) await carregar(); else if (s.capasNovas !== D.capasNovas) await trazerCapas(); else if (antes !== s.lendo || nova) barras();
+    if (s.lendo || s.capasFaltam || atualizando) espera = 2500;
+  } catch (e) { if (atualizando) espera = 1500; else if (!caiu) avisar(e.message); caiu = true; }
   tVigia = setTimeout(vigiar, espera);
 }
 barras(); $('#conteudo').replaceChildren(...conteudo(rota));

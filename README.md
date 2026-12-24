@@ -5,15 +5,19 @@ Um programa simples para ver e ler os livros que já estão nas pastas do seu co
 - **Aponte as pastas** e pronto: cada subpasta vira uma categoria. Nenhum arquivo é movido, renomeado ou alterado.
 - **Leia aqui mesmo**: EPUB, MOBI, CBR, CBZ e PDF, com letra e papel ajustáveis. EPUB, MOBI e quadrinhos voltam de onde você parou.
 - **Encontre rápido**: busca por título ou autor, filtros por formato e situação, favoritos.
-- **Fica no seu computador**: sem conta, sem internet e sem rastreamento.
+- **Fica no seu computador**: sem conta e sem rastreamento. A internet só é usada para ver se há versão nova.
 
 ## Como usar
 
-1. Instale o [Python](https://www.python.org/downloads/) 3.9 ou mais novo (Windows 10 ou 11). Nada mais é necessário.
-2. Baixe este repositório e dê dois cliques em `Minha Biblioteca.bat`.
+1. Baixe `Instalar-Minha-Biblioteca.exe` na página de **Releases** e dê dois cliques. Não precisa de administrador nem de mais nada (Windows 10 ou 11).
+2. Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e em **Executar assim mesmo**. O aviso aparece porque o instalador não tem assinatura digital paga.
 3. Clique em **Escolher pasta** e aponte para os seus livros.
 
 O programa abre em uma janela própria do Edge ou do Chrome e se encerra sozinho alguns minutos depois que você a fecha.
+
+**Atualizar:** quando há versão nova, aparece um ícone de download na barra lateral. Um clique atualiza e reabre o programa, sem perder favoritos nem progresso.
+
+**Desinstalar:** em Configurações do Windows, Aplicativos. Seus livros não são tocados.
 
 ## Bom saber
 
@@ -26,7 +30,7 @@ O programa abre em uma janela própria do Edge ou do Chrome e se encerra sozinho
 
 ## Para quem programa
 
-Só biblioteca padrão do Python e JavaScript puro, sem etapa de build. O servidor atende apenas em `127.0.0.1`.
+Só biblioteca padrão do Python e JavaScript puro. Para rodar sem instalar, use `Minha Biblioteca.bat` (precisa do Python 3.9 ou mais novo). O servidor atende apenas em `127.0.0.1`.
 
 | Arquivo | O que faz |
 | --- | --- |
@@ -34,4 +38,7 @@ Só biblioteca padrão do Python e JavaScript puro, sem etapa de build. O servid
 | `livros.py` | leitura de EPUB, MOBI, CBR e CBZ |
 | `capas.ps1` | miniaturas das capas, com as APIs do Windows |
 | `web/` | interface |
+| `instalador/` | instalador, desinstalador e o script que os gera |
 | `teste.py` | teste automático: `python teste.py` |
+
+Para lançar uma versão: mude `VERSAO` em `biblioteca.py`, rode o teste, faça commit e push, e rode `python instalador/construir.py --publicar`.
