@@ -1,5 +1,5 @@
 """Leitura dos livros: nomes, capas e conteúdo de EPUB, MOBI, CBZ e CBR. Só biblioteca padrão."""
-import html, io, mimetypes, os, posixpath, re, struct, subprocess, zipfile
+import collections, html, io, mimetypes, os, posixpath, re, struct, subprocess, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 from urllib.parse import quote, unquote
 
@@ -37,6 +37,65 @@ def separar_nome(arquivo):
     s = re.sub(r'\s+\(\d\)$', '', s).strip()
     m = re.match(r"^((?:D')?[A-ZÀ-ÝŽŠ0-9][A-ZÀ-ÝŽŠ0-9'’ .\-]*[A-ZÀ-ÝŽŠ0-9.](?:, .+?)?) - (.+)$", s)
     return (nome_natural(m[1]), m[2]) if m and re.search(r'[^\W\d_]', m[1]) else ('', s)
+
+
+# ---------- séries ----------
+
+NUMERO = re.compile(r"^(?P<base>.*?[^\W\d_].*?)[\s_]*[-,:(]*\s*(?P<marca>\bvol(?:ume)?\b\.?|\blivro|\bbook|\bparte|\bpart|\btomo|n[º°]\.?|#)?[\s_]*"
+                    r"(?<![\d.,])(?P<n>\d{1,3})(?![\dºª°%]|[.,]\d|st\b|nd\b|rd\b|th\b|a\b|ed?\b)(?P<resto>.*)$", re.I)
+
+
+def _simples(s):
+    return re.sub(r'[\W_]+', ' ', unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode()).strip().lower()
+
+
+def volume(titulo):
+    """('Harry Potter', 3) para 'Harry Potter 03 - ...'; None quando o número não parece de volume ('90 Minutos')."""
+    m = NUMERO.match(titulo)
+    if not m or not (m['marca'] or re.match(r'\s*($|[-–:(\[])', m['resto'])):
+        return None
+    base = re.sub(r'[\s_]+', ' ', re.sub(r'[\s_]+(vol(ume)?|issue)$', '', m['base'].strip(' -–,:([_'), flags=re.I))
+    return (base, int(m['n'])) if len(re.findall(r'[^\W\d_]', base)) >= 3 else None
+
+
+def marcar_series(titulos):
+    """Põe em cada título 'g' (nome da série) quando há mais de um livro dela.
+    Vale a pasta de um autor só; depois os volumes numerados com o mesmo nome; depois a pasta de fascículos numerados."""
+    pastas, numerados, nomes = collections.defaultdict(list), collections.defaultdict(list), {}
+    for t in titulos:
+        t['g'] = ''
+        if t['s']:
+            pastas[t['c'], t['s']].append(t)
+        v = volume(t['t'])
+        if v:
+            k = t['c'], _simples(v[0]); nomes.setdefault(k, v[0]); numerados[k].append((v[1], t))
+    for t in titulos:       # o primeiro livro costuma vir sem número
+        k = t['c'], _simples(t['t'])
+        if k in numerados and any(x['a'] == t['a'] for _, x in numerados[k]):
+            numerados[k].append((1, t))
+    fasciculos = []
+    for (_, s), l in pastas.items():
+        nome = s.split(' › ')[-1]
+        autor, n = collections.Counter(t['a'] for t in l).most_common(1)[0]
+        if autor and n >= 2 and n >= .6 * len(l):
+            for t in l:
+                t['g'] = nome
+        elif len(l) >= 3 and sum(bool(re.search(r'(?<!\d)\d{1,3}(?!\d)', t['t'])) for t in l) >= .7 * len(l):
+            fasciculos.append((nome, l))
+    for k, l in numerados.items():
+        if len({n for n, _ in l}) >= 2:
+            for _, t in l:
+                t['g'] = t['g'] or nomes[k]
+    for nome, l in fasciculos:
+        for t in l:
+            t['g'] = t['g'] or nome
+    volumes = collections.defaultdict(set)      # 'gn': dá para chamar de série, e não só de pasta
+    for t in titulos:
+        v = t['g'] and (volume(t['t']) or re.match(r'c?(\d{1,3})\s*[-–]', t['t']))
+        if v:
+            volumes[t['c'], t['g']].add(v[1])
+    for t in titulos:
+        t['gn'] = len(volumes[t['c'], t['g']]) >= 2
 
 
 # ---------- EPUB ----------

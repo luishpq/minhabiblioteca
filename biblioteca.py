@@ -7,7 +7,7 @@ from urllib.request import urlopen
 
 import livros
 
-VERSAO = '1.1.0'
+VERSAO = '1.2.0'
 REPOSITORIO = 'luishpq/minhabiblioteca'
 AQUI = os.path.dirname(os.path.abspath(__file__))
 DADOS = os.environ.get('BIBLIOTECA_DADOS') or os.path.join(os.path.expanduser('~'), '.minhabiblioteca')
@@ -116,6 +116,7 @@ class Biblioteca:
                     t['m'] = max(t['m'], int(st.st_mtime))
                     t['f'].append({'i': i, 'e': ext[1:].upper(), 'n': st.st_size, 'x': audio})
                     arquivos[i] = {'p': caminho, 'nuvem': bool(getattr(st, 'st_file_attributes', 0) & SO_NA_NUVEM), 'mt': st.st_mtime_ns}
+        livros.marcar_series(list(titulos.values()))
         with self.trava:
             self.titulos, self.arquivos = list(titulos.values()), arquivos
             self.versao += 1

@@ -4,6 +4,7 @@ Um programa simples para ver e ler os livros que já estão nas pastas do seu co
 
 - **Aponte as pastas** e pronto: cada subpasta vira uma categoria. Nenhum arquivo é movido, renomeado ou alterado.
 - **Leia aqui mesmo**: EPUB, MOBI, CBR, CBZ e PDF, com letra e papel ajustáveis. EPUB, MOBI e quadrinhos voltam de onde você parou.
+- **Explore**: ao clicar em um livro, a página dele mostra a série, outros do mesmo autor e livros parecidos.
 - **Encontre rápido**: busca por título ou autor, filtros por formato e situação, favoritos.
 - **Fica no seu computador**: sem conta e sem rastreamento. A internet só é usada para ver se há versão nova.
 

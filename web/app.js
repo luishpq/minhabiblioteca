@@ -46,6 +46,7 @@ const tentar = f => f().catch(e => avisar(e.message));
 /* ---------- dica dos ícones ---------- */
 const dica = h('div', {id: 'dica', popover: 'manual', 'aria-hidden': 'true'});
 document.body.append(dica);
+history.scrollRestoration = 'manual';
 let tDica;
 function mostrarDica(e) {
   const b = e.target.closest?.('[data-dica]');
@@ -136,7 +137,7 @@ function filtrar(l) {
 /* ---------- livro ---------- */
 const PREFERE = ['EPUB', 'CBZ', 'CBR', 'MOBI', 'PDF', 'AZW3', 'AZW'];
 const arquivoDe = t => t.f.find(f => f.i === est(t).i) || [...t.f].sort((a, b) => PREFERE.indexOf(a.e) - PREFERE.indexOf(b.e))[0];
-const ler = (t, f = arquivoDe(t)) => { voltarPara = true; location.hash = '#/ler/' + f.i; };
+const ler = (t, f = arquivoDe(t)) => { voltarPara = true; guardarLugar(); location.hash = '#/ler/' + f.i; };
 async function marcar(t, d) {
   await api('/api/estado', {k: t.k, ...d});
   const e = {...est(t), ...d};
@@ -158,45 +159,41 @@ function menuLivro(t, botao) {
     op(t.f.some(x => x.x) ? 'som' : 'pasta', t.f.some(x => x.x) ? 'Mostrar na pasta, com os áudios' : 'Mostrar na pasta', () => tentar(() => api('/api/mostrar', {i: f.i})))]);
 }
 function matiz(s) { let n = 0; for (const c of s) n = (n * 31 + c.charCodeAt(0)) >>> 0; return n % 360; }
-function livro(t) {
+function livro(t, atual) {
   const e = est(t), f = arquivoDe(t), sem = () => h('span', {class: 'sem'}, h('span', {}, t.t), h('small', {}, t.a));
-  const pct = Math.round((e.prog || 0) * 100), acompanha = f.e !== 'PDF' && lendo(t);
+  const pct = Math.round((e.prog || 0) * 100), acompanha = f.e !== 'PDF' && lendo(t) && pct > 0;
   let arte = sem();
   if (t.capa) arte = h('img', {src: '/capa/' + t.capa, alt: '', loading: 'lazy', decoding: 'async', onerror() { this.replaceWith(sem()); }});
   const opcoes = (classe, tabindex) => bi('opcoes', 'Opções de ' + t.t, function (ev) { ev.stopPropagation(); menuLivro(t, this); }, {'data-dica': 'Mais opções', class: 'bi ' + classe, 'aria-haspopup': 'menu', tabindex});
-  const parar = g => ev => { ev.stopPropagation(); g(); };
   // no teclado, Tab passa por um livro de cada vez; a tecla de menu (ou Shift+F10) e o botão direito abrem as opções
   const direito = ev => { ev.preventDefault(); menuLivro(t, ev.currentTarget.querySelector('.capa')); };
-  return h('article', {class: 'livro', 'data-k': t.k},
+  return h('article', {class: 'livro' + (atual ? ' atual' : ''), 'data-k': t.k},
     h('div', {class: 'obj', style: '--h:' + matiz(t.c + t.t), oncontextmenu: direito},
-      h('div', {class: 'pagina', onclick: () => ler(t)},
-        h('h3', {}, t.t), t.a && h('p', {}, t.a),
-        h('div', {class: 'fim'}, e.lido ? 'Lido' : acompanha ? pct + '% lido' : [...new Set(t.f.map(x => x.e))].join(', ') + ' · ' + tamanho(f.n)),
-        h('div', {class: 'acoes'},
-          bi('livro', lendo(t) ? 'Continuar lendo' : 'Ler', parar(() => ler(t)), {tabindex: -1}),
-          bi('fav', e.fav ? 'Tirar dos favoritos' : 'Favoritar', parar(() => favoritar(t)), {'aria-pressed': String(!!e.fav), tabindex: -1}),
-          opcoes('', -1))),
-      h('button', {type: 'button', class: 'capa', 'aria-label': `Ler ${t.t}${t.a ? ', de ' + t.a : ''}`, onclick: () => ler(t)}, arte,
+      h('button', {type: 'button', class: 'capa', 'aria-label': t.t + (t.a ? ', de ' + t.a : ''), 'aria-current': atual ? 'true' : null, onclick() { verLivro(t, this); }}, arte,
         e.lido ? h('span', {class: 'selo lido'}, ic('certo')) : e.fav && h('span', {class: 'selo'}, ic('fav')),
-        acompanha && h('span', {class: 'barra'}, h('i', {style: `width:${Math.max(3, pct)}%`})))),
+        acompanha && h('span', {class: 'barra'}, h('i', {style: `width:${Math.max(3, pct)}%`}))),
+      h('div', {class: 'acoes'},
+        bi('livro', lendo(t) ? 'Continuar lendo' : 'Ler agora', () => ler(t), {tabindex: -1, class: 'bi forte'}),
+        bi('fav', e.fav ? 'Tirar dos favoritos' : 'Favoritar', () => favoritar(t), {'aria-pressed': String(!!e.fav), tabindex: -1}),
+        opcoes('', -1))),
     h('div', {class: 'leg-caixa'}, h('div', {class: 'leg'}, h('b', {}, t.t), h('span', {}, t.a || '\u00a0')), opcoes('toque')));
 }
 
 /* ---------- telas ---------- */
 const irCategoria = c => { location.hash = '#/c/' + encodeURIComponent(c); };
-function prateleira(titulo, icone, lista, href) {
-  const fila = h('div', {class: 'fila'}, lista.slice(0, 18).map(livro));
+function prateleira(titulo, icone, lista, href, atual) {
+  const fila = h('div', {class: 'fila'}, lista.slice(0, atual ? 150 : 18).map(t => livro(t, t === atual)));
   const rolar = s => () => fila.scrollBy({left: s * fila.clientWidth * .8, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth'});
   const nome = [ic(icone), h('h2', {}, titulo)];
   return h('section', {'aria-label': titulo},
-    h('div', {class: 'cab'}, href ? h('a', {href}, nome, h('small', {}, lista.length), ic('dir', 'vai')) : nome,
-      lista.length > 5 && h('div', {class: 'setas'}, bi('esq', 'Anteriores', rolar(-1)), bi('dir', 'Próximos', rolar(1)))), fila);
+    h('div', {class: 'cab'}, href ? h('a', {href}, nome, !/^Mais em /.test(titulo) && h('small', {}, lista.length), ic('dir', 'vai')) : nome,
+      lista.length > 4 && h('div', {class: 'setas'}, bi('esq', 'Anteriores', rolar(-1)), bi('dir', 'Próximos', rolar(1)))), fila);
 }
 function grupos(pares) {
   return pares.map(([nome, icone, lista]) => {
     const id = V.vista + '|' + nome, corpo = h('div', {class: 'grade'});
     let feito = false;
-    const encher = () => { if (!feito) { feito = true; corpo.append(...lista.map(livro)); } };
+    const encher = () => { if (!feito) { feito = true; corpo.append(...lista.map(t => livro(t))); } };
     const d = h('details', {class: 'grupo', open: !V.fechados.has(id), ontoggle() { this.open ? V.fechados.delete(id) : V.fechados.add(id); if (this.open) encher(); }},
       h('summary', {class: 'cab'}, ic('dir', 'vai'), icone && ic(icone), h('h2', {}, nome), h('small', {}, lista.length)), corpo);
     if (d.open) encher();
@@ -210,11 +207,58 @@ function agrupar(lista, campo) {
 }
 const vigia = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { V.limite += PASSO; desenhar(); } }, {rootMargin: '800px'});
 function grade(lista) {
-  const g = h('div', {class: 'grade'}, lista.slice(0, V.limite).map(livro));
+  const g = h('div', {class: 'grade'}, lista.slice(0, V.limite).map(t => livro(t)));
   if (lista.length <= V.limite) return [g];
   const fim = h('div'); vigia.observe(fim);
   return [g, fim];
 }
+/* ---------- página do livro ---------- */
+const VAZIAS = new Set('para como com que uma dos das nos nas por mais sobre the and for with from into your sem seu sua seus suas entre edicao completa completo completos volume vol livro livros book books edition guia introducao'.split(' '));
+const palavras = t => new Set(norm(t.t).split(/[^a-z0-9]+/).filter(p => p.length > 2 && !VAZIAS.has(p) && !/^\d+$/.test(p)));
+/* parecidos: palavras em comum no título (as raras valem mais) ou a mesma pasta; sem isso, só "mais da categoria" */
+function parecidos(t, fora) {
+  const freq = new Map(), pal = new Map();
+  for (const x of D.titulos) { const p = palavras(x); pal.set(x, p); for (const w of p) freq.set(w, (freq.get(w) || 0) + 1); }
+  const minhas = pal.get(t), vistos = new Set([norm(t.t)]), fortes = [], resto = [];
+  for (const x of D.titulos) {
+    if (fora.has(x)) continue;
+    let n = t.s && x.c === t.c && x.s === t.s ? 3 : 0;
+    for (const w of pal.get(x)) if (minhas.has(w)) n += Math.max(0, 5 - Math.log2(freq.get(w)));
+    const extra = (x.c === t.c ? 2 : 0) + (x.capa ? .5 : 0) + matiz(t.t + x.t) / 720;      // o desempate varia de livro para livro, mas não muda a cada visita
+    if (n >= 1) fortes.push([n + extra, x]); else if (x.c === t.c) resto.push([extra, x]);
+  }
+  const melhores = l => l.sort((a, b) => b[0] - a[0]).map(([, x]) => x).filter(x => { const k = norm(x.t); return !vistos.has(k) && vistos.add(k); }).slice(0, 18);
+  const f = melhores(fortes);
+  return [f, f.length < 6 ? melhores(resto) : []];
+}
+function paginaLivro(t) {
+  const e = est(t), f = arquivoDe(t), pct = Math.round((e.prog || 0) * 100);
+  const serie = t.g ? D.titulos.filter(x => x.g === t.g && x.c === t.c).sort(comparar.t) : [];
+  const autor = t.a ? D.titulos.filter(x => x.a === t.a && !serie.includes(x) && x !== t).sort(comparar.t) : [];
+  const [outros, daCategoria] = parecidos(t, new Set([t, ...serie, ...autor]));
+  const situacao = e.lido ? 'Lido' : lendo(t) ? (f.e === 'PDF' || !pct ? 'Lendo' : pct + '% lido') : '';
+  const grande = livro(t); grande.querySelector('.leg-caixa').remove(); grande.querySelector('.acoes').remove();
+  grande.querySelector('.capa').replaceWith((() => { const c = grande.querySelector('.capa'), d = h('div', {class: 'capa'}); d.append(...c.childNodes); d.onclick = () => ler(t); return d; })());
+  return [h('section', {class: 'ficha', 'aria-label': t.t},
+      bi('voltar', 'Voltar', () => indice > 0 ? history.back() : (location.hash = '#/'), {class: 'bi volta-ficha'}),
+      grande,
+      h('div', {class: 'dados'}, h('h1', {}, t.t),
+        t.a && h('a', {class: 'autor', href: '#/autor/' + encodeURIComponent(t.a)}, t.a),
+        h('div', {class: 'fatos'},
+          h('a', {href: '#/c/' + encodeURIComponent(t.c)}, ic(iconeDe(t.c)), t.c),
+          h('span', {}, ic('jornal'), [...new Set(t.f.map(x => x.e))].join(', ') + ' · ' + tamanho(f.n)),
+          situacao && h('span', {}, ic(e.lido ? 'lido' : 'livro'), situacao)),
+        h('div', {class: 'comandos'},
+          h('button', {type: 'button', class: 'b', onclick: () => ler(t)}, ic('livro'), lendo(t) ? 'Continuar' : 'Ler'),
+          bi('fav', e.fav ? 'Tirar dos favoritos' : 'Favoritar', () => favoritar(t), {'aria-pressed': String(!!e.fav)}),
+          bi('lido', e.lido ? 'Marcar como não lido' : 'Marcar como lido', () => mudar(t, {lido: !e.lido}), {'aria-pressed': String(!!e.lido)}),
+          bi('opcoes', 'Mais opções', function () { menuLivro(t, this); }, {'aria-haspopup': 'menu'})))),
+    serie.length > 1 && prateleira((t.gn ? 'Série ' : '') + t.g, 'grupos', serie, null, t),
+    autor.length && prateleira('Mais de ' + t.a, 'pessoa', autor, '#/autor/' + encodeURIComponent(t.a)),
+    outros.length && prateleira('Parecidos com este', 'ideia', outros),
+    daCategoria.length && prateleira('Mais em ' + t.c, iconeDe(t.c), daCategoria, '#/c/' + encodeURIComponent(t.c))].filter(Boolean);
+}
+
 const cabecalho = (icone, nome, n) => h('div', {class: 'cab'}, ic(icone), h('h1', {}, nome), h('small', {}, `${n} ${n === 1 ? 'livro' : 'livros'}`));
 const vazio = (icone, titulo, texto, ...acoes) => h('div', {class: 'vazio'}, ic(icone), h('h1', {}, titulo), h('p', {}, texto), ...acoes);
 const limpar = () => { $('#q').value = ''; V.formato = V.situacao = ''; desenhar(); };
@@ -225,10 +269,14 @@ function conteudo(rota) {
   if (!D.titulos.length) return [vazio('pasta', 'Nenhum livro nessas pastas', 'Procurei PDF, EPUB, MOBI, AZW, CBR e CBZ. Tente escolher outra pasta.', ...controlesPasta())];
   const busca = $('#q').value.trim(), filtrando = busca || V.formato || V.situacao;      // a busca vale para a biblioteca toda
   const nada = () => vazio('busca', 'Nenhum livro encontrado', 'Confira a busca ou tire os filtros.', h('button', {type: 'button', class: 'b', onclick: limpar}, 'Limpar busca e filtros'));
-  if (!busca && (rota[0] === 'c' || rota[0] === 'fav')) {
-    const cat = rota[0] === 'c', l = filtrar(D.titulos.filter(t => cat ? t.c === rota[1] : est(t).fav));
-    if (!l.length) return [filtrando ? nada() : cat ? vazio('pasta', 'Categoria vazia', 'Ela pode ter sido movida ou renomeada.') : vazio('fav', 'Nenhum favorito ainda', 'Passe o mouse sobre um livro e clique no coração.')];
-    const g = agrupar(l, cat ? 's' : 'c'), topo = cat ? cabecalho(iconeDe(rota[1]), rota[1], l.length) : cabecalho('fav', 'Favoritos', l.length);
+  if (!busca && rota[0] === 'livro') {
+    const t = porArquivo.get(rota[1]);
+    return t ? paginaLivro(t) : [vazio('busca', 'Livro não encontrado', 'Ele pode ter sido movido ou renomeado.')];
+  }
+  if (!busca && ['c', 'fav', 'autor'].includes(rota[0])) {
+    const cat = rota[0] === 'c', aut = rota[0] === 'autor', l = filtrar(D.titulos.filter(t => cat ? t.c === rota[1] : aut ? t.a === rota[1] : est(t).fav));
+    if (!l.length) return [filtrando ? nada() : cat || aut ? vazio('pasta', 'Nada por aqui', 'Ela pode ter sido movida ou renomeada.') : vazio('fav', 'Nenhum favorito ainda', 'Passe o mouse sobre um livro e clique no coração.')];
+    const g = agrupar(l, cat ? 's' : 'c'), topo = cat ? cabecalho(iconeDe(rota[1]), rota[1], l.length) : aut ? cabecalho('pessoa', rota[1], l.length) : cabecalho('fav', 'Favoritos', l.length);
     if (g.length < 2) return [topo, ...grade(l)];
     return [topo, ...grupos(g.map(([n, x]) => cat ? [n || 'Geral', null, x] : [n, iconeDe(n), x]))];
   }
@@ -245,16 +293,19 @@ function conteudo(rota) {
 }
 const rotaAtual = () => location.hash.slice(2).split('/').map(decodeURIComponent);
 let rota = [''];
-function desenhar() {
+function desenhar(lugar) {
   const vista = rota.join('/') + '|' + $('#q').value + V.formato + V.situacao + V.ordem, mesma = vista === V.vista, y = scrollY;
   const foco = document.activeElement?.closest('.livro')?.dataset.k, rotulo = document.activeElement?.dataset.dica;
-  if (!mesma) { V.limite = PASSO; V.vista = vista; }
-  const filas = mesma ? [...document.querySelectorAll('.fila')].map(f => f.scrollLeft) : [];
+  const comando = [...document.querySelectorAll('.ficha .comandos button')].indexOf(document.activeElement);
+  if (!mesma) { V.limite = lugar?.limite || PASSO; V.vista = vista; }
+  const filas = lugar ? lugar.filas : mesma ? [...document.querySelectorAll('.fila')].map(f => f.scrollLeft) : [];
   vigia.disconnect();
   $('#conteudo').replaceChildren(...conteudo(rota));
   [...document.querySelectorAll('.fila')].forEach((f, n) => { if (filas[n]) f.scrollLeft = filas[n]; });
-  scrollTo(0, mesma ? y : 0);
-  if (foco) {
+  if (!mesma && !lugar) document.querySelectorAll('.fila .atual').forEach(c => { const f = c.parentElement; f.scrollLeft = c.offsetLeft - f.offsetLeft - (f.clientWidth - c.offsetWidth) / 2; });
+  scrollTo(0, lugar ? lugar.y : mesma ? y : 0);
+  if (comando >= 0 && mesma) document.querySelectorAll('.ficha .comandos button')[comando]?.focus({preventScroll: true, focusVisible: false});
+  else if (foco) {
     const c = document.querySelector(`.livro[data-k="${CSS.escape(foco)}"]`);
     ([...c?.querySelectorAll('.acoes button') || []].find(b => b.dataset.dica === rotulo) || c?.querySelector('.capa'))?.focus({preventScroll: true, focusVisible: false});
   }
@@ -272,6 +323,7 @@ function barras() {
     D.nova && bi('baixar', `Atualizar para a versão ${D.nova}`, function () { painelNova(this); }, {class: 'bi ligado', 'aria-haspopup': 'menu'}),
     bi('pasta', D.lendo ? 'Lendo suas pastas' : 'Pastas dos livros', function () { painelPastas(this); }, {class: 'bi' + (D.lendo ? ' girando' : ''), 'aria-haspopup': 'dialog'}),
     bi(escuro ? 'sol' : 'lua', escuro ? 'Tema claro' : 'Tema escuro', () => { tema(escuro ? 'claro' : 'escuro'); barras(); })].filter(Boolean));
+  $('#filtros').hidden = rota[0] === 'livro' && !$('#q').value.trim();      // não há lista para ordenar na página do livro
   if (!aberto?.botao.closest('#filtros')) $('#filtros').replaceChildren(
     bi('ordenar', 'Ordenar por ' + ORDENS[V.ordem][1].toLowerCase(), function () {
       menu(this, Object.entries(ORDENS).map(([k, [i, n]]) => op(i, n, () => { V.ordem = k; lembrar('ordem', k); desenhar(); }, {marcado: V.ordem === k})));
@@ -481,14 +533,51 @@ function teclas(e) {
 /* ---------- ligações ---------- */
 function tema(t) { document.documentElement.dataset.tema = t; lembrar('tema', t); }
 document.documentElement.dataset.tema = lembrado('tema', matchMedia('(prefers-color-scheme:dark)').matches ? 'escuro' : 'claro');
+/* cada passo do histórico guarda onde a pessoa estava, para o voltar cair no mesmo lugar */
+let indice = 0, partida = null;
+const lugares = [];
+const guardarLugar = () => { lugares[indice] = {q: $('#q').value, formato: V.formato, situacao: V.situacao, y: scrollY, limite: V.limite, filas: [...document.querySelectorAll('.fila')].map(f => f.scrollLeft)}; };
+function verLivro(t, capa) {
+  const destino = '#/livro/' + arquivoDe(t).i;
+  if (location.hash === destino) { $('#q').value = ''; desenhar(); } else { partida = capa; location.hash = destino; }
+}
+const naTela = e => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
+/* a capa clicada cresce até virar a da página do livro, e faz o caminho de volta */
+function trocarTela(fazer, k, volta) {
+  const capas = () => [...document.querySelectorAll(`#conteudo .livro[data-k="${CSS.escape(k || '')}"] .capa`)];
+  const de = partida?.isConnected ? partida : k && document.querySelector('.ficha .capa');
+  partida = null;
+  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion:reduce)').matches) return fazer();
+  if (de) de.style.viewTransitionName = 'livro';
+  let para;
+  const v = document.startViewTransition(() => {
+    if (de) de.style.viewTransitionName = '';
+    fazer();
+    para = de && (volta && capas().find(c => !c.closest('.ficha') && naTela(c)) || document.querySelector('.ficha .capa') || capas().find(naTela));
+    if (para) para.style.viewTransitionName = 'livro';
+  });
+  v.ready.catch(() => {});      // um clique rápido pula a animação anterior, e tudo bem
+  v.finished.finally(() => { if (para) para.style.viewTransitionName = ''; });
+}
 function navegar() {
   if (!carregou) return;
   const r = rotaAtual();
   if (r[0] === 'ler') { if (!V.vista) desenhar(); return abrirLeitor(r[1]); }
-  const lia = L?.t.k; encerrar(); fecharMenu(); rota = r;
-  if (!lia) $('#conteudo').focus({preventScroll: true});
-  desenhar();
-  if (lia) document.querySelector(`.livro[data-k="${CSS.escape(lia)}"] .capa`)?.focus({preventScroll: true, focusVisible: false});
+  const lia = L?.t.k; encerrar(); fecharMenu();
+  const destino = history.state?.n, volta = destino != null && destino !== indice, mudou = r.join('/') !== rota.join('/');
+  if (!lia || mudou) guardarLugar();
+  const anterior = rota[0] === 'livro' && porArquivo.get(rota[1])?.k, proximo = r[0] === 'livro' && porArquivo.get(r[1])?.k;
+  if (destino == null) { indice = V.vista ? indice + 1 : 0; lugares.length = indice; history.replaceState({n: indice}, ''); } else indice = destino;
+  const lugar = volta && lugares[indice];
+  const fazer = () => {
+    rota = r;
+    if (lugar) { $('#q').value = lugar.q; V.formato = lugar.formato; V.situacao = lugar.situacao; } else if (r[0] === 'livro') $('#q').value = '';
+    desenhar(lugar);
+    if (lia) document.querySelector(`.livro[data-k="${CSS.escape(lia)}"] button.capa, .ficha .b`)?.focus({preventScroll: true, focusVisible: false});
+    else if (volta && anterior) document.querySelector(`.livro[data-k="${CSS.escape(anterior)}"] button.capa`)?.focus({preventScroll: true, focusVisible: false});
+    else $('#conteudo').focus({preventScroll: true});
+  };
+  mudou && V.vista && !lia ? trocarTela(fazer, volta ? anterior : proximo || anterior, volta) : fazer();
 }
 addEventListener('hashchange', navegar);
 addEventListener('pagehide', () => { if (L?.mudou) salvar(); });
@@ -512,7 +601,7 @@ async function carregar() {
 async function trazerCapas() {
   const d = await api('/api/livros');
   D.capasNovas = d.capasNovas;
-  for (const n of d.titulos) { const t = porChave.get(n.k); if (t && n.capa && !t.capa) { t.capa = n.capa; if (!aberto) document.querySelectorAll(`.livro[data-k="${CSS.escape(t.k)}"]`).forEach(c => c.contains(document.activeElement) || c.matches(':hover') || c.replaceWith(livro(t))); } }
+  for (const n of d.titulos) { const t = porChave.get(n.k); if (t && n.capa && !t.capa) { t.capa = n.capa; if (!aberto) document.querySelectorAll(`.livro[data-k="${CSS.escape(t.k)}"]`).forEach(c => c.closest('.ficha') || c.contains(document.activeElement) || c.matches(':hover') || c.replaceWith(livro(t))); } }
 }
 let tVigia, caiu = false;
 async function vigiar() {

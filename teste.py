@@ -8,6 +8,13 @@ assert livros.separar_nome('ORWELL, George - A Revolução.epub') == ('George Or
 assert livros.separar_nome('Apostila de Teste.pdf') == ('', 'Apostila de Teste')
 assert livros.separar_nome('59 - Quadrinho.cbz') == ('', '59 - Quadrinho')
 assert livros.palmdoc(b'abc\x80\x1b') == b'abcabcabc'[:3] + b'abcabc'
+assert livros.volume('Harry Potter 03 - A Pedra') == ('Harry Potter', 3) and livros.volume('Curso de Cálculo - Volume 2') == ('Curso de Cálculo', 2)
+assert not any(map(livros.volume, ('Foucault em 90 Minutos', '1984', '5 Saladas', 'Finanças 10ed', 'O 5º centenário', 'Capital 2.0', 'c004 - Alice')))
+_t = [dict(t=t, a=a, c='C', s=s) for t, a, s in (('Saga', 'X', ''), ('Saga 2', 'X', ''), ('Saga', 'Outro', ''), ('Solto 3', 'X', ''), ('Fome', 'Z', 'Trilogia'), ('Luz', 'Z', 'Trilogia'),
+                                                 ('c01 - M', '', 'Mangá'), ('c02 - M', '', 'Mangá'), ('c03 - M', '', 'Mangá'), ('Um', 'A', 'Vários'), ('Dois', 'B', 'Vários'))]
+livros.marcar_series(_t)
+assert [t['g'] for t in _t] == ['Saga', 'Saga', '', '', 'Trilogia', 'Trilogia', 'Mangá', 'Mangá', 'Mangá', '', ''], _t
+assert [t['gn'] for t in _t][::4] == [False, False, True] and _t[6]['gn'], _t
 # HUFF/CDIC mínimo: códigos de 8 bits, trecho = 255 - byte; o trecho 1 é ele próprio comprimido (aponta para o 0)
 _tab = struct.pack('>256I', *[8 | 128 | 255 << 8] * 256) + struct.pack('>64I', *[0] * 64)
 _frases = [struct.pack('>H', 0x8002) + b'oi', struct.pack('>H', 2) + b'\xff\xff'] + [struct.pack('>H', 0x8001) + b'.'] * 254
