@@ -73,6 +73,21 @@ try:
     assert pede('/api/estado', json.dumps({'k': um['k'], 'fav': True}).encode(), **{'X-Biblioteca': '1'})[0] == 200
     assert json.load(open(os.path.join(dados, 'estado.json'), encoding='utf-8'))[um['k']] == {'fav': True}
     assert pede('/')[0] == 200
+    # estante: liga ao digital por título e sobrenome, acrescenta os que só existem em papel e guarda junto dos livros
+    X = {'X-Biblioteca': '1'}
+    for livro in ({'t': 'um livro', 'a': 'A. Autora'}, {'t': 'Um Livro', 'a': 'Outra Pessoa'}, {'t': 'Marcado', 'k': tit['Deslocado']['k']}):
+        assert pede('/api/estante', json.dumps(livro).encode(), **X)[0] == 200
+    assert pede('/api/estante', b'{"t":" "}', **X)[0] == 400
+    d = json.loads(pede('/api/livros')[1]); so_papel = [t for t in d['titulos'] if not t['f']]
+    assert [e['k'] for e in d['estante']] == [um['k'], so_papel[0]['k'], tit['Deslocado']['k']] and len(so_papel) == 1 and len(d['titulos']) == 4
+    assert {t['t'] for t in d['titulos'] if t.get('p') and t['f']} == {'Um Livro', 'Deslocado'}
+    assert pede('/api/estante', json.dumps({'tirar': d['estante'][0]['id']}).encode(), **X)[0] == 200
+    arq = os.path.join(raiz, '_Minha Biblioteca', 'estante.json')
+    assert [e['a'] for e in json.load(open(arq, encoding='utf-8'))] == ['Outra Pessoa', '']
+    os.mkdir(os.path.join(raiz, '_Minha Biblioteca', 'lombadas')); open(os.path.join(raiz, '_Minha Biblioteca', 'lombadas', 'ab1.jpg'), 'wb').write(b'foto')
+    assert pede('/lombada/ab1')[:2] == (200, b'foto') and pede('/lombada/nada')[0] == 404 and pede('/lombada/..%2f..%2festante')[0] == 404
+    open(arq, 'w').write('{quebrado')      # não derruba a biblioteca nem é apagado por cima
+    assert len(json.loads(pede('/api/livros')[1])['titulos']) == 3 and pede('/api/estante', b'{"t":"x"}', **X)[0] == 400 and open(arq).read() == '{quebrado'
     print('tudo certo')
 finally:
     p.kill()

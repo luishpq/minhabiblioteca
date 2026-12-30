@@ -1,7 +1,7 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
-const D = {titulos: [], pastas: [], estado: {}, versao: -1, lendo: true, capasNovas: 0, capasFaltam: 0};
+const D = {titulos: [], estante: [], pastas: [], estado: {}, versao: -1, lendo: true, capasNovas: 0, capasFaltam: 0};
 let porChave = new Map(), porArquivo = new Map(), carregou = false;
 const lembrar = (k, v) => localStorage.setItem('bib.' + k, v), lembrado = (k, p) => localStorage.getItem('bib.' + k) ?? p;
 const V = {ordem: lembrado('ordem', 't'), formato: '', situacao: '', fechados: new Set(), vista: '', limite: 0};
@@ -121,7 +121,7 @@ const categorias = () => {
 
 /* ---------- filtros ---------- */
 const ORDENS = {t: ['letra', 'Título'], a: ['pessoa', 'Autor'], m: ['atualizar', 'Mais recentes']};
-const SITUACOES = {lendo: ['livro', 'Lendo'], novo: ['certo', 'Não lidos'], lido: ['lido', 'Lidos']};
+const SITUACOES = {lendo: ['livro', 'Lendo'], novo: ['certo', 'Não lidos'], lido: ['lido', 'Lidos'], papel: ['estante', 'Em papel']};
 const comparar = {
   t: (a, b) => a.t.localeCompare(b.t, 'pt-BR', {numeric: true}),
   a: (a, b) => !a.a - !b.a || a.a.localeCompare(b.a, 'pt-BR') || comparar.t(a, b),
@@ -130,14 +130,15 @@ const lendo = t => est(t).prog > 0 && !est(t).lido;
 function filtrar(l) {
   const termos = norm($('#q').value).split(/\s+/).filter(Boolean);
   return l.filter(t => (!V.formato || t.f.some(f => f.e === V.formato))
-    && (!V.situacao || (V.situacao === 'lido' ? est(t).lido : V.situacao === 'lendo' ? lendo(t) : !est(t).lido))
+    && (!V.situacao || (V.situacao === 'papel' ? t.p : V.situacao === 'lido' ? est(t).lido : V.situacao === 'lendo' ? lendo(t) : !est(t).lido))
     && termos.every(p => t.n.includes(p))).sort(comparar[V.ordem]);
 }
 
 /* ---------- livro ---------- */
 const PREFERE = ['EPUB', 'CBZ', 'CBR', 'MOBI', 'PDF', 'AZW3', 'AZW'];
 const arquivoDe = t => t.f.find(f => f.i === est(t).i) || [...t.f].sort((a, b) => PREFERE.indexOf(a.e) - PREFERE.indexOf(b.e))[0];
-const ler = (t, f = arquivoDe(t)) => { voltarPara = true; guardarLugar(); location.hash = '#/ler/' + f.i; };
+const idDe = t => arquivoDe(t)?.i || t.k;      // livro que só existe em papel não tem arquivo
+const ler = (t, f = arquivoDe(t)) => { if (!f) return; voltarPara = true; guardarLugar(); location.hash = '#/ler/' + f.i; };
 async function marcar(t, d) {
   await api('/api/estado', {k: t.k, ...d});
   const e = {...est(t), ...d};
@@ -151,29 +152,34 @@ function menuLivro(t, botao) {
   const e = est(t), f = arquivoDe(t), so = t.f.length === 1;
   menu(botao, [
     ...t.f.map(x => op('livro', so ? 'Ler' : 'Ler em ' + x.e, () => ler(t, x), {lado: (so ? x.e + ' · ' : '') + tamanho(x.n)})),
-    h('hr'),
+    f && h('hr'),
     op('lido', e.lido ? 'Marcar como não lido' : 'Marcar como lido', () => mudar(t, {lido: !e.lido})),
     e.prog > 0 && op('zerar', f.e === 'PDF' ? 'Tirar de Continuar lendo' : 'Recomeçar do início', () => mudar(t, {zerar: true})),
     h('hr'),
-    op('externo', 'Abrir em outro programa', () => tentar(() => api('/api/abrir', {i: f.i}))),
-    op(t.f.some(x => x.x) ? 'som' : 'pasta', t.f.some(x => x.x) ? 'Mostrar na pasta, com os áudios' : 'Mostrar na pasta', () => tentar(() => api('/api/mostrar', {i: f.i})))]);
+    t.p ? op('fechar', 'Tirar da estante', () => mudarEstante({tirar: t.p}, 'Tirado da estante.')) : op('estante', 'Tenho em papel', () => mudarEstante({t: t.t, a: t.a, c: t.c, k: t.k}, 'Agora está na sua estante.')),
+    f && op('externo', 'Abrir em outro programa', () => tentar(() => api('/api/abrir', {i: f.i}))),
+    f && op(t.f.some(x => x.x) ? 'som' : 'pasta', t.f.some(x => x.x) ? 'Mostrar na pasta, com os áudios' : 'Mostrar na pasta', () => tentar(() => api('/api/mostrar', {i: f.i})))].filter(Boolean));
 }
+const mudarEstante = (d, texto) => tentar(async () => { await api('/api/estante', d); await carregar(); avisar(texto); });
 function matiz(s) { let n = 0; for (const c of s) n = (n * 31 + c.charCodeAt(0)) >>> 0; return n % 360; }
+function arteDe(t) {
+  const sem = () => h('span', {class: 'sem'}, h('span', {}, t.t), h('small', {}, t.a));
+  return t.capa ? h('img', {src: '/capa/' + t.capa, alt: '', loading: 'lazy', decoding: 'async', onerror() { this.replaceWith(sem()); }}) : sem();
+}
 function livro(t, atual) {
-  const e = est(t), f = arquivoDe(t), sem = () => h('span', {class: 'sem'}, h('span', {}, t.t), h('small', {}, t.a));
-  const pct = Math.round((e.prog || 0) * 100), acompanha = f.e !== 'PDF' && lendo(t) && pct > 0;
-  let arte = sem();
-  if (t.capa) arte = h('img', {src: '/capa/' + t.capa, alt: '', loading: 'lazy', decoding: 'async', onerror() { this.replaceWith(sem()); }});
+  const e = est(t), f = arquivoDe(t);
+  const pct = Math.round((e.prog || 0) * 100), acompanha = f && f.e !== 'PDF' && lendo(t) && pct > 0;
   const opcoes = (classe, tabindex) => bi('opcoes', 'Opções de ' + t.t, function (ev) { ev.stopPropagation(); menuLivro(t, this); }, {'data-dica': 'Mais opções', class: 'bi ' + classe, 'aria-haspopup': 'menu', tabindex});
   // no teclado, Tab passa por um livro de cada vez; a tecla de menu (ou Shift+F10) e o botão direito abrem as opções
   const direito = ev => { ev.preventDefault(); menuLivro(t, ev.currentTarget.querySelector('.capa')); };
   return h('article', {class: 'livro' + (atual ? ' atual' : ''), 'data-k': t.k},
-    h('div', {class: 'obj', style: '--h:' + matiz(t.c + t.t), oncontextmenu: direito},
-      h('button', {type: 'button', class: 'capa', 'aria-label': t.t + (t.a ? ', de ' + t.a : ''), 'aria-current': atual ? 'true' : null, onclick() { verLivro(t, this); }}, arte,
+    h('div', {class: 'obj', style: '--h:' + matiz(t.c + t.t) + (t.cor ? `;--cor:${t.cor};--letra:${t.letra}` : ''), oncontextmenu: direito},
+      h('button', {type: 'button', class: 'capa', 'aria-label': t.t + (t.a ? ', de ' + t.a : '') + (t.p ? ', em papel' : ''), 'aria-current': atual ? 'true' : null, onclick() { verLivro(t, this); }}, arteDe(t),
         e.lido ? h('span', {class: 'selo lido'}, ic('certo')) : e.fav && h('span', {class: 'selo'}, ic('fav')),
+        t.p && h('span', {class: 'selo papel'}, ic('estante')),
         acompanha && h('span', {class: 'barra'}, h('i', {style: `width:${Math.max(3, pct)}%`}))),
       h('div', {class: 'acoes'},
-        bi('livro', lendo(t) ? 'Continuar lendo' : 'Ler agora', () => ler(t), {tabindex: -1, class: 'bi forte'}),
+        f && bi('livro', lendo(t) ? 'Continuar lendo' : 'Ler agora', () => ler(t), {tabindex: -1, class: 'bi forte'}),
         bi('fav', e.fav ? 'Tirar dos favoritos' : 'Favoritar', () => favoritar(t), {'aria-pressed': String(!!e.fav), tabindex: -1}),
         opcoes('', -1))),
     h('div', {class: 'leg-caixa'}, h('div', {class: 'leg'}, h('b', {}, t.t), h('span', {}, t.a || '\u00a0')), opcoes('toque')));
@@ -236,9 +242,9 @@ function paginaLivro(t) {
   const serie = t.g ? D.titulos.filter(x => x.g === t.g && x.c === t.c).sort(comparar.t) : [];
   const autor = t.a ? D.titulos.filter(x => x.a === t.a && !serie.includes(x) && x !== t).sort(comparar.t) : [];
   const [outros, daCategoria] = parecidos(t, new Set([t, ...serie, ...autor]));
-  const situacao = e.lido ? 'Lido' : lendo(t) ? (f.e === 'PDF' || !pct ? 'Lendo' : pct + '% lido') : '';
+  const situacao = e.lido ? 'Lido' : lendo(t) ? (!f || f.e === 'PDF' || !pct ? 'Lendo' : pct + '% lido') : '';
   const grande = livro(t); grande.querySelector('.leg-caixa').remove(); grande.querySelector('.acoes').remove();
-  grande.querySelector('.capa').replaceWith((() => { const c = grande.querySelector('.capa'), d = h('div', {class: 'capa'}); d.append(...c.childNodes); d.onclick = () => ler(t); return d; })());
+  grande.querySelector('.capa').replaceWith((() => { const c = grande.querySelector('.capa'), d = h('div', {class: 'capa'}); d.append(...c.childNodes); if (f) d.onclick = () => ler(t); else d.style.cursor = 'default'; return d; })());
   return [h('section', {class: 'ficha', 'aria-label': t.t},
       bi('voltar', 'Voltar', () => indice > 0 ? history.back() : (location.hash = '#/'), {class: 'bi volta-ficha'}),
       grande,
@@ -246,10 +252,11 @@ function paginaLivro(t) {
         t.a && h('a', {class: 'autor', href: '#/autor/' + encodeURIComponent(t.a)}, t.a),
         h('div', {class: 'fatos'},
           h('a', {href: '#/c/' + encodeURIComponent(t.c)}, ic(iconeDe(t.c)), t.c),
-          h('span', {}, ic('jornal'), [...new Set(t.f.map(x => x.e))].join(', ') + ' · ' + tamanho(f.n)),
+          t.p && h('a', {href: '#/estante'}, ic('estante'), f ? 'Também em papel' : 'Só em papel'),
+          f && h('span', {}, ic('jornal'), [...new Set(t.f.map(x => x.e))].join(', ') + ' · ' + tamanho(f.n)),
           situacao && h('span', {}, ic(e.lido ? 'lido' : 'livro'), situacao)),
         h('div', {class: 'comandos'},
-          h('button', {type: 'button', class: 'b', onclick: () => ler(t)}, ic('livro'), lendo(t) ? 'Continuar' : 'Ler'),
+          f && h('button', {type: 'button', class: 'b', onclick: () => ler(t)}, ic('livro'), lendo(t) ? 'Continuar' : 'Ler'),
           bi('fav', e.fav ? 'Tirar dos favoritos' : 'Favoritar', () => favoritar(t), {'aria-pressed': String(!!e.fav)}),
           bi('lido', e.lido ? 'Marcar como não lido' : 'Marcar como lido', () => mudar(t, {lido: !e.lido}), {'aria-pressed': String(!!e.lido)}),
           bi('opcoes', 'Mais opções', function () { menuLivro(t, this); }, {'aria-haspopup': 'menu'})))),
@@ -257,6 +264,76 @@ function paginaLivro(t) {
     autor.length && prateleira('Mais de ' + t.a, 'pessoa', autor, '#/autor/' + encodeURIComponent(t.a)),
     outros.length && prateleira('Parecidos com este', 'ideia', outros),
     daCategoria.length && prateleira('Mais em ' + t.c, iconeDe(t.c), daCategoria, '#/c/' + encodeURIComponent(t.c))].filter(Boolean);
+}
+
+/* ---------- estante: os livros em papel, em 3D e de lombada para fora ---------- */
+const semMovimento = () => matchMedia('(prefers-reduced-motion:reduce)').matches;
+// as mesmas funções, na mesma ordem, em todas as poses (e no estilo.css): é o que faz o giro sair limpo
+const pose = (x, y, s, z, rx, ry) => ({transform: `translate(${x}px,${y}px) perspective(2600px) scale3d(${s},${s},${s}) translateZ(${z}px) rotateX(${rx}deg) rotateY(${ry}deg)`});
+const GUARDADO = pose(0, 0, 1, 0, -12, 0), PUXADO = pose(0, -8, 1, 80, -12, -34), FORA = pose(0, -26, 1.08, 260, -8, -42);
+let voo = null, ultima = '';
+function lombada(e) {
+  const t = porChave.get(e.k), m = matiz(e.t), digital = t.f.length > 0;
+  // sem foto nem medidas, o tamanho varia um pouco de livro para livro, como numa estante de verdade
+  const cores = e.cor ? `--cor:${e.cor};--letra:${e.letra}` : `--cor:hsl(${m} 32% 32%);--letra:#fff`;
+  return h('button', {type: 'button', class: 'lombada', 'data-k': t.k, 'data-id': e.id, 'data-dica': e.t + (e.a ? ' · ' + e.a : '') + (digital ? ' · também em digital' : ''),
+    'aria-label': e.t + (e.a ? ', de ' + e.a : '') + (digital ? ', também em digital' : ''),
+    style: `${cores};--l:${e.r ? `calc(var(--a)*${e.r})` : (34 + m % 16) + 'px'};--alt:${e.alt || 84 + m % 13}`, onclick() { tirarDaEstante(t, this); }},
+    h('span', {class: 'tomo'},
+      h('span', {class: 'frente'}, h('b', {}, e.t), h('i', {}, e.a), e.r && h('img', {src: '/lombada/' + e.id, alt: '', loading: 'lazy', decoding: 'async', onerror() { this.remove(); }})),
+      h('span', {class: 'lado'}, h('span', {class: 'capa'}, arteDe(t))),
+      h('span', {class: 'topo'})),
+    digital && ic('tela'));
+}
+/* uma cópia solta do livro, que voa por cima da página; quem fica na estante some e deixa o vão */
+function soltar(l) {
+  const r = l.getBoundingClientRect(), v = h('div', {class: 'voando', 'aria-hidden': 'true'}, l.querySelector('.tomo').cloneNode(true));
+  v.style.cssText = l.style.cssText + `;--a:${r.height}px;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
+  v.r = r; l.style.visibility = 'hidden'; document.body.append(v);
+  return v;
+}
+const voar = (v, poses, duration) => v.firstChild.animate(poses, {duration, easing: 'cubic-bezier(.3,.1,.15,1)', fill: 'both'}).finished.catch(() => {});
+// de frente, a capa do livro cobre exatamente a capa da página
+const deFrente = (r, c) => pose(c.left - r.left - r.width / 2, c.bottom - r.bottom, c.height / r.height, -r.width / 2, 0, -90);
+async function tirarDaEstante(t, l) {
+  if (voo) return;
+  ultima = l.dataset.id;
+  if (!semMovimento()) {
+    const inicio = l.matches(':hover,:focus-visible') ? PUXADO : GUARDADO;
+    voo = soltar(l);
+    await voar(voo, [inicio, FORA], 300);
+  }
+  verLivro(t, l);
+}
+async function pousarNaPagina(v) {
+  const c = document.querySelector('.ficha .obj');
+  if (c) {
+    c.style.visibility = 'hidden';
+    $('#conteudo').animate([{opacity: 0}, {opacity: 1}], 450);
+    await voar(v, [FORA, deFrente(v.r, c.getBoundingClientRect())], 700);
+    await c.querySelector('img')?.decode().catch(() => {});
+    c.style.visibility = '';
+  }
+  v.remove();
+}
+async function devolver(l, capa) {
+  const v = soltar(l);
+  $('#conteudo').animate([{opacity: 0}, {opacity: 1}], 450);
+  await voar(v, [deFrente(v.r, capa), {...FORA, offset: .65}, GUARDADO], 850);
+  l.style.visibility = ''; v.remove();
+  if (document.activeElement === document.body) l.focus({preventScroll: true, focusVisible: false});
+}
+function novoNaEstante(b) {
+  const campo = (nome, extra) => h('input', {type: 'text', name: nome, placeholder: nome, 'aria-label': nome, spellcheck: 'false', ...extra});
+  const titulo = campo('Título', {required: true}), autor = campo('Autor');
+  menu(b, [h('h2', {}, 'Novo livro em papel'), h('form', {onsubmit(e) {
+    e.preventDefault(); const d = {t: titulo.value, a: autor.value}; fecharMenu(); mudarEstante(d, 'Agora está na sua estante.'); }},
+    h('div', {class: 'campo'}, titulo), h('div', {class: 'campo'}, autor), h('button', {class: 'b'}, ic('mais'), 'Pôr na estante'))], 'painel');
+}
+function paginaEstante() {
+  const mais = bi('mais', 'Pôr um livro na estante', function () { novoNaEstante(this); }, {'aria-haspopup': 'dialog'}), n = D.estante.length, dig = D.estante.filter(e => porChave.get(e.k).f.length).length;
+  const topo = h('div', {class: 'cab'}, ic('estante'), h('h1', {}, 'Minha estante'), h('small', {}, `${n} ${n === 1 ? 'livro' : 'livros'}`, dig > 0 && h('span', {}, ' · ', ic('tela'), ` ${dig} em digital`)), h('div', {class: 'setas estantear'}, mais));
+  return [topo, n ? h('div', {class: 'estante'}, D.estante.map(lombada)) : vazio('estante', 'Sua estante está vazia', 'Ponha aqui os livros que você tem em papel, pelo botão de mais ou pelas opções de qualquer livro.')];
 }
 
 const cabecalho = (icone, nome, n) => h('div', {class: 'cab'}, ic(icone), h('h1', {}, nome), h('small', {}, `${n} ${n === 1 ? 'livro' : 'livros'}`));
@@ -273,6 +350,7 @@ function conteudo(rota) {
     const t = porArquivo.get(rota[1]);
     return t ? paginaLivro(t) : [vazio('busca', 'Livro não encontrado', 'Ele pode ter sido movido ou renomeado.')];
   }
+  if (!filtrando && rota[0] === 'estante') return paginaEstante();
   if (!busca && ['c', 'fav', 'autor'].includes(rota[0])) {
     const cat = rota[0] === 'c', aut = rota[0] === 'autor', l = filtrar(D.titulos.filter(t => cat ? t.c === rota[1] : aut ? t.a === rota[1] : est(t).fav));
     if (!l.length) return [filtrando ? nada() : cat || aut ? vazio('pasta', 'Nada por aqui', 'Ela pode ter sido movida ou renomeada.') : vazio('fav', 'Nenhum favorito ainda', 'Passe o mouse sobre um livro e clique no coração.')];
@@ -288,14 +366,15 @@ function conteudo(rota) {
   }
   const cont = D.titulos.filter(lendo).sort((a, b) => est(b).em - est(a).em), ordenados = [...D.titulos].sort(comparar[V.ordem]);
   return [cont.length && prateleira('Continuar lendo', 'livro', cont),
-    prateleira('Adicionados recentemente', 'atualizar', [...D.titulos].sort(comparar.m).slice(0, 18)),
+    D.estante.length && prateleira('Minha estante', 'estante', [...new Set(D.estante.map(e => porChave.get(e.k)))], '#/estante'),
+    prateleira('Adicionados recentemente', 'atualizar', D.titulos.filter(t => t.f.length).sort(comparar.m).slice(0, 18)),
     ...agrupar(ordenados, 'c').map(([n, l]) => prateleira(n, iconeDe(n), l, '#/c/' + encodeURIComponent(n)))].filter(Boolean);
 }
 const rotaAtual = () => location.hash.slice(2).split('/').map(decodeURIComponent);
 let rota = [''];
 function desenhar(lugar) {
   const vista = rota.join('/') + '|' + $('#q').value + V.formato + V.situacao + V.ordem, mesma = vista === V.vista, y = scrollY;
-  const foco = document.activeElement?.closest('.livro')?.dataset.k, rotulo = document.activeElement?.dataset.dica;
+  const foco = document.activeElement?.closest('.livro,.lombada')?.dataset.k, rotulo = document.activeElement?.dataset.dica;
   const comando = [...document.querySelectorAll('.ficha .comandos button')].indexOf(document.activeElement);
   if (!mesma) { V.limite = lugar?.limite || PASSO; V.vista = vista; }
   const filas = lugar ? lugar.filas : mesma ? [...document.querySelectorAll('.fila')].map(f => f.scrollLeft) : [];
@@ -306,8 +385,8 @@ function desenhar(lugar) {
   scrollTo(0, lugar ? lugar.y : mesma ? y : 0);
   if (comando >= 0 && mesma) document.querySelectorAll('.ficha .comandos button')[comando]?.focus({preventScroll: true, focusVisible: false});
   else if (foco) {
-    const c = document.querySelector(`.livro[data-k="${CSS.escape(foco)}"]`);
-    ([...c?.querySelectorAll('.acoes button') || []].find(b => b.dataset.dica === rotulo) || c?.querySelector('.capa'))?.focus({preventScroll: true, focusVisible: false});
+    const c = document.querySelector(`:is(.livro,.lombada)[data-k="${CSS.escape(foco)}"]`);
+    (c?.matches('.lombada') ? c : [...c?.querySelectorAll('.acoes button') || []].find(b => b.dataset.dica === rotulo) || c?.querySelector('.capa'))?.focus({preventScroll: true, focusVisible: false});
   }
   barras();
 }
@@ -318,12 +397,13 @@ function barras() {
     bi('inicio', 'Início', ir('#/'), {'aria-current': atual('')}),
     bi('grupos', 'Categorias', function () { menuCategorias(this); }, {'aria-haspopup': 'menu', 'aria-current': atual('c')}),
     bi('livro', 'Todos os livros', ir('#/todos'), {'aria-current': atual('todos')}),
+    bi('estante', 'Minha estante, em papel', ir('#/estante'), {'aria-current': atual('estante')}),
     bi('fav', 'Favoritos', ir('#/fav'), {'aria-current': atual('fav')}),
     h('span', {class: 'espaco'}),
     D.nova && bi('baixar', `Atualizar para a versão ${D.nova}`, function () { painelNova(this); }, {class: 'bi ligado', 'aria-haspopup': 'menu'}),
     bi('pasta', D.lendo ? 'Lendo suas pastas' : 'Pastas dos livros', function () { painelPastas(this); }, {class: 'bi' + (D.lendo ? ' girando' : ''), 'aria-haspopup': 'dialog'}),
     bi(escuro ? 'sol' : 'lua', escuro ? 'Tema claro' : 'Tema escuro', () => { tema(escuro ? 'claro' : 'escuro'); barras(); })].filter(Boolean));
-  $('#filtros').hidden = rota[0] === 'livro' && !$('#q').value.trim();      // não há lista para ordenar na página do livro
+  $('#filtros').hidden = (rota[0] === 'livro' || rota[0] === 'estante' && !V.formato && !V.situacao) && !$('#q').value.trim();      // não há lista para ordenar na página do livro
   if (!aberto?.botao.closest('#filtros')) $('#filtros').replaceChildren(
     bi('ordenar', 'Ordenar por ' + ORDENS[V.ordem][1].toLowerCase(), function () {
       menu(this, Object.entries(ORDENS).map(([k, [i, n]]) => op(i, n, () => { V.ordem = k; lembrar('ordem', k); desenhar(); }, {marcado: V.ordem === k})));
@@ -538,16 +618,27 @@ let indice = 0, partida = null;
 const lugares = [];
 const guardarLugar = () => { lugares[indice] = {q: $('#q').value, formato: V.formato, situacao: V.situacao, y: scrollY, limite: V.limite, filas: [...document.querySelectorAll('.fila')].map(f => f.scrollLeft)}; };
 function verLivro(t, capa) {
-  const destino = '#/livro/' + arquivoDe(t).i;
+  const destino = '#/livro/' + idDe(t);
   if (location.hash === destino) { $('#q').value = ''; desenhar(); } else { partida = capa; location.hash = destino; }
 }
 const naTela = e => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
+// dois volumes em papel podem ser o mesmo livro digital: volta para o que foi tirado
+const lombadaDe = k => { const l = [...document.querySelectorAll(`.lombada[data-k="${CSS.escape(k || '')}"]`)]; return l.find(x => x.dataset.id === ultima) || l[0]; };
 /* a capa clicada cresce até virar a da página do livro, e faz o caminho de volta */
 function trocarTela(fazer, k, volta) {
   const capas = () => [...document.querySelectorAll(`#conteudo .livro[data-k="${CSS.escape(k || '')}"] .capa`)];
+  const v3d = voo; voo = null;
+  document.querySelectorAll('.voando').forEach(v => v === v3d || v.remove());
+  if (v3d) { partida = null; fazer(); return pousarNaPagina(v3d); }
+  const capa = document.querySelector('.ficha .capa');
+  if (volta && capa && naTela(capa) && rotaAtual()[0] === 'estante' && !semMovimento()) {
+    const onde = capa.getBoundingClientRect(); fazer();
+    const l = lombadaDe(k);
+    return l && naTela(l) && devolver(l, onde);
+  }
   const de = partida?.isConnected ? partida : k && document.querySelector('.ficha .capa');
   partida = null;
-  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion:reduce)').matches) return fazer();
+  if (!document.startViewTransition || semMovimento()) return fazer();
   if (de) de.style.viewTransitionName = 'livro';
   let para;
   const v = document.startViewTransition(() => {
@@ -574,7 +665,7 @@ function navegar() {
     if (lugar) { $('#q').value = lugar.q; V.formato = lugar.formato; V.situacao = lugar.situacao; } else if (r[0] === 'livro') $('#q').value = '';
     desenhar(lugar);
     if (lia) document.querySelector(`.livro[data-k="${CSS.escape(lia)}"] button.capa, .ficha .b`)?.focus({preventScroll: true, focusVisible: false});
-    else if (volta && anterior) document.querySelector(`.livro[data-k="${CSS.escape(anterior)}"] button.capa`)?.focus({preventScroll: true, focusVisible: false});
+    else if (volta && anterior) (lombadaDe(anterior) || document.querySelector(`.livro[data-k="${CSS.escape(anterior)}"] button.capa`))?.focus({preventScroll: true, focusVisible: false});
     else $('#conteudo').focus({preventScroll: true});
   };
   mudou && V.vista && !lia ? trocarTela(fazer, volta ? anterior : proximo || anterior, volta) : fazer();
@@ -593,7 +684,7 @@ async function carregar() {
   const d = await api('/api/livros');
   Object.assign(D, d);
   porChave = new Map(); porArquivo = new Map();
-  for (const t of D.titulos) { t.n = norm(t.t + ' ' + t.a); porChave.set(t.k, t); for (const f of t.f) porArquivo.set(f.i, t); }
+  for (const t of D.titulos) { t.n = norm(t.t + ' ' + t.a); porChave.set(t.k, t); porArquivo.set(t.k, t); for (const f of t.f) porArquivo.set(f.i, t); }
   const primeira = !carregou; carregou = true;
   if (primeira) navegar(); else if (!L && !aberto) desenhar();
 }

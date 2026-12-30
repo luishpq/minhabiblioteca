@@ -1,5 +1,5 @@
 """Minha Biblioteca: servidor local (só 127.0.0.1) que lista, mostra capas e abre os livros das suas pastas."""
-import collections, hashlib, json, mimetypes, os, re, shutil, subprocess, sys, tempfile, threading, time, unicodedata, webbrowser
+import collections, hashlib, json, mimetypes, os, re, shutil, subprocess, sys, tempfile, threading, time, unicodedata, uuid, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import URLError
 from urllib.parse import unquote, urlsplit
@@ -7,7 +7,7 @@ from urllib.request import urlopen
 
 import livros
 
-VERSAO = '1.2.0'
+VERSAO = '1.3.0'
 REPOSITORIO = 'luishpq/minhabiblioteca'
 AQUI = os.path.dirname(os.path.abspath(__file__))
 DADOS = os.environ.get('BIBLIOTECA_DADOS') or os.path.join(os.path.expanduser('~'), '.minhabiblioteca')
@@ -33,6 +33,9 @@ def gravar_json(nome, dados):
     with open(p + '.tmp', 'w', encoding='utf-8') as f:
         json.dump(dados, f, ensure_ascii=False)
     os.replace(p + '.tmp', p)
+
+
+ESTANTE = os.path.join('_Minha Biblioteca', 'estante.json')
 
 
 def chave(s):
@@ -169,6 +172,70 @@ class Biblioteca:
         if falhas:
             self.sem_capa |= falhas
             gravar_json('sem_capa.json', sorted(self.sem_capa))
+
+    # ----- estante: os livros em papel -----
+    def _arquivo_estante(self):
+        """Fica junto dos livros, e não no perfil, para acompanhar a pasta quando ela é sincronizada com outro computador."""
+        locais = [os.path.join(p, ESTANTE) for p in self.pastas]
+        return next(filter(os.path.exists, locais), locais[0] if locais else None)
+
+    def estante(self):
+        p = self._arquivo_estante()
+        if not p or not os.path.exists(p):
+            return []
+        with open(p, encoding='utf-8') as f:
+            try:
+                return json.load(f)
+            except ValueError:
+                raise ValueError(f'O arquivo da estante está danificado: {p}')
+
+    def _gravar_estante(self, lista):
+        p = self._arquivo_estante()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        gravar_json(p, lista)
+        self.versao += 1
+
+    def por_na_estante(self, d):
+        t, a, c = (str(d.get(n) or '').strip()[:300] for n in 'tac')
+        if not t:
+            raise ValueError('Escreva o título do livro.')
+        if not self.pastas:
+            raise ValueError('Escolha primeiro a pasta dos seus livros.')
+        with self.trava:
+            novo = {'id': uuid.uuid4().hex[:12], 't': t, 'a': a, 'c': c}
+            if d.get('k'):
+                novo['d'] = [str(d['k'])]
+            self._gravar_estante(self.estante() + [novo])
+
+    def tirar_da_estante(self, i):
+        with self.trava:
+            self._gravar_estante([e for e in self.estante() if e['id'] != i])
+
+    def com_estante(self, titulos):
+        """Marca os títulos digitais que também existem em papel ('p') e acrescenta os que só existem em papel. Devolve (títulos, estante)."""
+        try:
+            estante = self.estante()
+        except (OSError, ValueError) as e:
+            print('erro na estante:', repr(e), file=sys.stderr)
+            return titulos, []
+        titulos, por_titulo, autores = list(titulos), collections.defaultdict(list), {}
+        por_k = {t['k']: t for t in titulos}
+        for t in titulos:
+            por_titulo[chave(t['t'])].append(t); autores.setdefault(chave(t['a']), t['a'])
+        for e in estante:
+            autor = chave(e['a']); sobrenome = chave(e['a'].split()[-1]) if e['a'] else ''
+            iguais = [por_k[k] for k in e.get('d', ()) if k in por_k] or \
+                     [t for t in por_titulo[chave(e['t'])] if sobrenome and t['f'] and sobrenome in chave(t['a'])]
+            if not iguais:
+                iguais = [{'k': 'papel-' + e['id'], 't': e['t'], 'a': autores.get(autor, e['a']), 'c': e.get('c') or 'Só em papel', 's': '', 'm': 0, 'f': [],
+                           'g': '', 'gn': False, 'capa': '', 'cor': e.get('cor'), 'letra': e.get('letra')}]
+                titulos += iguais
+            for t in iguais:
+                t['p'] = t.get('p') or e['id']
+                if e.get('g') and not t['g']:
+                    t['g'], t['gn'] = e['g'], not e['g'].startswith('Coleção')
+            e['k'] = iguais[0]['k']
+        return titulos, estante
 
     # ----- estado do leitor -----
     def marcar(self, k, dados):
@@ -357,6 +424,11 @@ class Pedido(BaseHTTPRequestHandler):
                 raise KeyError(partes[1])
             with open(BIB.capa(partes[1]), 'rb') as f:
                 return self.enviar(f.read(), 'image/jpeg', extra=(('Cache-Control', 'max-age=604800'),))
+        if partes[0] == 'lombada':
+            if not re.fullmatch(r'\w{1,40}', partes[1]) or not BIB.pastas:
+                raise KeyError(partes[1])
+            with open(os.path.join(os.path.dirname(BIB._arquivo_estante()), 'lombadas', partes[1] + '.jpg'), 'rb') as f:
+                return self.enviar(f.read(), 'image/jpeg', extra=(('Cache-Control', 'no-cache'),))
         if partes[0] == 'livro':
             i, acao = partes[1], partes[2]
             if acao == 'info':
@@ -381,7 +453,8 @@ class Pedido(BaseHTTPRequestHandler):
             raise KeyError(nome)
         com = {n[:16] for n in os.listdir(CAPAS)}
         tit = [{**t, 'capa': next((f['i'] for f in t['f'] if f['i'] in com), '')} for t in BIB.titulos]
-        return {**s, 'pastas': BIB.pastas, 'titulos': tit, 'estado': BIB.estado}
+        tit, estante = BIB.com_estante(tit)
+        return {**s, 'pastas': BIB.pastas, 'titulos': tit, 'estante': estante, 'estado': BIB.estado}
 
     def arquivo(self, p):
         """Envia o arquivo aceitando pedidos de trecho, que o leitor de PDF usa em arquivos grandes."""
@@ -424,6 +497,8 @@ class Pedido(BaseHTTPRequestHandler):
             BIB.lendo = True; BIB.pedido.set()
         elif acao == 'instalar':
             Atualizacao.instalar()
+        elif acao == 'estante':
+            BIB.tirar_da_estante(d['tirar']) if 'tirar' in d else BIB.por_na_estante(d)
         elif acao == 'estado':
             BIB.marcar(d['k'], d)
         elif acao in ('mostrar', 'abrir'):
